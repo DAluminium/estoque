@@ -41,6 +41,9 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;backgrou
 .lista{display:flex;flex-direction:column;gap:6px}
 .linha{background:#fff;border-radius:10px;box-shadow:var(--shadow);padding:8px 12px;display:grid;grid-template-columns:84px 1fr auto;gap:12px;align-items:center;cursor:pointer;border-left:4px solid var(--gray-3)}
 .linha:hover{background:var(--cor-light)}
+.selecao-material{display:flex;align-items:center;gap:8px}
+.selecao-material input{width:18px;height:18px;margin:0;flex-shrink:0;cursor:pointer;accent-color:var(--cor)}
+.linha.selecionavel{grid-template-columns:auto minmax(0,1fr) auto}
 .linha.baixo{border-left-color:var(--amber)}
 .linha.zerado{border-left-color:var(--red)}
 .linha.ok{border-left-color:var(--green)}
@@ -212,6 +215,8 @@ let obras=[];              // recorte da Obra (CT, cliente, ORC) que o Worker en
 let usuario='', papel='', login='';
 let aba='saldo';
 let filtro={busca:'',tipo:'',situacao:'',zerados:false};
+const materiaisSelecionados=new Set();
+let excluindoMateriais=false;
 let filtroHist={busca:'',tipo:''};
 let filtroSobras={busca:''};
 let _gravando=0, _versaoLocal=0;
@@ -757,6 +762,10 @@ function bateBusca(q, campos){
 }
 
 function telaSaldo(){
+  const podeExcluir=gerenteOuAdmin()&&!ehConsulta()&&!ehEspelho();
+  const protegidos=podeExcluir?materiaisComUso(dados):new Set();
+  const elegiveis=new Set(dados.materiais.filter(function(m){ return !m.inativo&&!protegidos.has(m.id); }).map(function(m){ return m.id; }));
+  materiaisSelecionados.forEach(function(id){ if(!podeExcluir||!elegiveis.has(id)) materiaisSelecionados.delete(id); });
   const todas=linhasDeSaldo();
   const q=semAcento(filtro.busca).trim();
   const linhas=todas.filter(function(l){
@@ -791,7 +800,11 @@ function telaSaldo(){
     '<option value="baixo"'+(filtro.situacao==='baixo'?' selected':'')+'>Abaixo do mínimo</option>'+
     '<option value="sobras"'+(filtro.situacao==='sobras'?' selected':'')+'>Com sobras</option></select>'+
     '<label><input type="checkbox"'+(filtro.zerados?' checked':'')+' onchange="filtro.zerados=this.checked;render()"> Mostrar os que zeraram</label>'+
-    '<span style="color:var(--gray-5)">'+linhas.length+' linha(s)</span></div>';
+    '<span style="color:var(--gray-5)">'+linhas.length+' linha(s)</span>'+
+    (podeExcluir?'<button class="btn btn-verm btn-sm" id="excluir-selecionados" onclick="excluirMateriaisSelecionados()"'+
+      (!materiaisSelecionados.size||excluindoMateriais?' disabled':'')+'>Excluir selecionados ('+materiaisSelecionados.size+')</button>'+
+      '<button class="btn btn-outline btn-sm" id="limpar-selecao" onclick="limparSelecaoMateriais()"'+
+      (!materiaisSelecionados.size||excluindoMateriais?' disabled':'')+'>Limpar seleção</button>':'')+'</div>';
   if(!dados.materiais.length){
     h+='<div class="vazio">Nenhum material cadastrado ainda.<br><br>O jeito mais rápido: <b>📥 Importar</b> a Lista de materiais de uma obra do SmartCEM, ou uma planilha do Excel.<br>'+
       'Também dá para usar <b>Cadastrar material</b>, ou achar o perfil na aba <b>Figuras</b>.</div>';
@@ -807,8 +820,15 @@ function telaSaldo(){
     // Vermelho e para o que ACABOU; o que nunca teve lancamento fica cinza
     // (senao os 157 recem-importados do PDF apareciam todos em vermelho).
     const cls=(l.minimo!==null&&l.saldo<l.minimo)?'baixo':(l.saldo>0?'ok':(l.ultimo?'zerado':''));
-    return '<div class="linha '+cls+'" onclick="abrirDetalhe(\''+l.m.id+'\')">'+
-      figuraDoMaterial(l.m)+
+    const figura=figuraDoMaterial(l.m);
+    const id=esc(l.m.id);
+    const selecao=podeExcluir?'<div class="selecao-material"><input type="checkbox" data-material-id="'+id+'"'+
+      ' aria-label="Selecionar cadastro '+esc(l.m.codigo)+'"'+
+      (!elegiveis.has(l.m.id)?' disabled title="Cadastro com movimentação ou sobra"':(excluindoMateriais?' disabled':''))+
+      (materiaisSelecionados.has(l.m.id)?' checked':'')+
+      ' onclick="event.stopPropagation()" onchange="marcarMaterial(this)">'+figura+'</div>':figura;
+    return '<div class="linha '+cls+(podeExcluir?' selecionavel':'')+'" onclick="abrirDetalhe(\''+l.m.id+'\')">'+
+      selecao+
       '<div style="min-width:0"><div class="cod">'+esc(l.m.codigo)+'</div>'+
       '<div class="desc">'+esc(l.m.descricao||'')+'</div>'+
       '<div class="sub">'+(l.cor?esc(l.cor):'<i>sem cor</i>')+(l.m.tipo==='perfil'&&l.m.barraMm?' · barra de '+fmtNum(l.m.barraMm)+' mm':'')+' '+pill+
@@ -818,6 +838,62 @@ function telaSaldo(){
   }).join('')+'</div>';
   if(linhas.length>MAX) h+='<div class="vazio">Mostrando '+MAX+' de '+linhas.length+'. Use a busca para achar o resto.</div>';
   return h;
+}
+function materiaisComUso(base){
+  return new Set(base.movimentos.map(function(m){ return m.matId; }).concat(
+    base.sobras.map(function(s){ return s.matId; })));
+}
+function atualizarSelecaoMateriais(){
+  const excluir=document.getElementById('excluir-selecionados');
+  const limpar=document.getElementById('limpar-selecao');
+  if(!excluir||!limpar) return;
+  excluir.textContent='Excluir selecionados ('+materiaisSelecionados.size+')';
+  excluir.disabled=limpar.disabled=!materiaisSelecionados.size||excluindoMateriais;
+  document.querySelectorAll('[data-material-id]').forEach(function(campo){
+    campo.checked=materiaisSelecionados.has(campo.dataset.materialId);
+  });
+}
+function marcarMaterial(campo){
+  if(excluindoMateriais) return;
+  if(campo.checked) materiaisSelecionados.add(campo.dataset.materialId);
+  else materiaisSelecionados.delete(campo.dataset.materialId);
+  atualizarSelecaoMateriais();
+}
+function limparSelecaoMateriais(){
+  if(excluindoMateriais) return;
+  materiaisSelecionados.clear();
+  atualizarSelecaoMateriais();
+}
+async function excluirMateriaisSelecionados(){
+  if(excluindoMateriais||!gerenteOuAdmin()||recusarSeConsulta()) return;
+  const selecionados=dados.materiais.filter(function(m){ return materiaisSelecionados.has(m.id); });
+  if(!selecionados.length) return;
+  const ids=new Set(selecionados.map(function(m){ return m.id; }));
+  const nomes=selecionados.map(function(m){ return m.codigo+(m.descricao?' · '+m.descricao:''); });
+  excluindoMateriais=true;
+  atualizarSelecaoMateriais();
+  try{
+    const resumo=nomes.slice(0,10).join('\n')+(nomes.length>10?'\n… e mais '+(nomes.length-10):'');
+    if(!await perguntar('Excluir '+ids.size+' cadastro(s)?',
+      'Confira os cadastros selecionados, inclusive os que ficaram fora do filtro atual.\n\n'+resumo,
+      'Excluir '+ids.size+' cadastro(s)',true)) return;
+    const deu=await alterar(function(base){
+      const protegidos=materiaisComUso(base);
+      const atuais=base.materiais.filter(function(m){ return ids.has(m.id); });
+      if(atuais.some(function(m){ return protegidos.has(m.id); })){
+        return 'Um dos cadastros tem movimentação ou sobra. Nenhum cadastro foi excluído. Atualize a lista e confira a seleção.';
+      }
+      if(atuais.length!==ids.size || atuais.some(function(m){
+        const anterior=selecionados.find(function(s){ return s.id===m.id; });
+        return m.inativo||m.codigo!==anterior.codigo||m.descricao!==anterior.descricao;
+      })) return 'A seleção mudou. Atualize a lista e confira os cadastros.';
+      base.materiais=base.materiais.filter(function(m){ return !ids.has(m.id); });
+    },{acao:'excluiu cadastros',alvo:ids.size+' cadastro(s)',detalhe:nomes.join(' | ')});
+    if(deu) materiaisSelecionados.clear();
+  }finally{
+    excluindoMateriais=false;
+    if(aba==='saldo') render();
+  }
 }
 function filtrarPorQuadro(q){
   if(q==='baixo'){ filtro.situacao=filtro.situacao==='baixo'?'':'baixo'; }
